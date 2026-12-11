@@ -561,6 +561,42 @@ def _multi_to_result(fields: dict, xs, ys, aeqd_crs, bounds, meta) -> dict:
 # Kdp is clipped to a physical S-band range to suppress derivative noise spikes.
 _RKDP_S = (44.0, 0.822)                                         # alpha, beta
 _KDP_CLIP = (0.0, 7.0)                                          # deg/km
+# Gates fed to kdp_maesaka must be meteorological. Without a gate filter the
+# variational fit also sees clear-air / clutter gates whose PhiDP is random
+# (0-360 deg), and those dominate its cost: it flattens Kdp to ~0 in the rain.
+# Found 2026-12-10 at ~100 km (Pine Nut gauges, KRGX 20250826_205213): ray
+# through NV062 had PhiDP 15-314 deg at 80-96 km before the storm; unfiltered
+# Kdp = 0.00 at the gauge (3% of Z>=40 gates > 0.1 deg/km), filtered 0.30
+# (30%), matching a plain least-squares PhiDP slope (0.36).
+_KDP_RHOHV_MIN = 0.9      # below: not pure rain (clutter, clear air, mixed)
+_KDP_DBZ_MIN = 10.0       # below: too weak for a usable PhiDP
+_KDP_DESPECKLE = 10       # gates; drop isolated specks that survive the above
+
+
+def _kdp_gatefilter(radar):
+    """GateFilter keeping only meteorological gates for the Kdp retrieval."""
+    import pyart
+    gf = pyart.filters.GateFilter(radar)
+    gf.exclude_invalid("differential_phase")
+    if "cross_correlation_ratio" in radar.fields:
+        gf.exclude_below("cross_correlation_ratio", _KDP_RHOHV_MIN)
+    if "reflectivity" in radar.fields:
+        gf.exclude_below("reflectivity", _KDP_DBZ_MIN)
+        try:
+            gf = pyart.correct.despeckle_field(radar, "reflectivity", gatefilter=gf,
+                                               size=_KDP_DESPECKLE)
+        except Exception:                                      # noqa: BLE001
+            pass
+    return gf
+
+
+def _maesaka_kdp(radar):
+    """Kdp field dict (deg/km, clipped to _KDP_CLIP) from raw NEXRAD PhiDP."""
+    import pyart
+    kd = pyart.retrieve.kdp_maesaka(radar, gatefilter=_kdp_gatefilter(radar),
+                                    psidp_field="differential_phase")[0]
+    kd["data"] = np.clip(np.ma.filled(kd["data"], 0.0), *_KDP_CLIP)
+    return kd
 
 # WSR-88D operational dual-pol R(Z, ZDR) for rain (Giangrande & Ryzhkov 2008):
 # R = 0.0142 Z^0.770 Zdr_lin^-1.67  (Z linear mm6/m3, Zdr as a linear ratio).
@@ -685,8 +721,7 @@ def _rates_hydro(radar, low, xs, ys, a, b, dbz_cap, z_blend):
     if dual and "differential_phase" in sub.fields:
         try:
             import pyart
-            kd = pyart.retrieve.kdp_maesaka(sub, psidp_field="differential_phase")[0]
-            kd["data"] = np.clip(np.ma.filled(kd["data"], 0.0), *_KDP_CLIP)
+            kd = _maesaka_kdp(sub)
             sub.add_field("kdp", kd, replace_existing=True)
             rr = pyart.retrieve.est_rain_rate_kdp(sub, alpha=_RKDP_S[0],
                                                   beta=_RKDP_S[1], kdp_field="kdp")
@@ -730,8 +765,7 @@ def _rates_kdp(radar, low, xs, ys, a, b, dbz_cap, z_blend):
         return zr
     try:
         import pyart
-        kdp = pyart.retrieve.kdp_maesaka(sub, psidp_field="differential_phase")[0]
-        kdp["data"] = np.clip(np.ma.filled(kdp["data"], 0.0), *_KDP_CLIP)
+        kdp = _maesaka_kdp(sub)
         sub.add_field("kdp", kdp, replace_existing=True)
         rr = pyart.retrieve.est_rain_rate_kdp(sub, alpha=_RKDP_S[0],
                                               beta=_RKDP_S[1], kdp_field="kdp")
@@ -1008,8 +1042,7 @@ def virtual_gauge_timeseries(points, start: datetime, end: datetime,
         if method in ("kdp", "hydro") and "differential_phase" in sub.fields:
             try:
                 import pyart
-                kd = pyart.retrieve.kdp_maesaka(sub, psidp_field="differential_phase")[0]
-                kd["data"] = np.clip(np.ma.filled(kd["data"], 0.0), *_KDP_CLIP)
+                kd = _maesaka_kdp(sub)
                 sub.add_field("kdp", kd, replace_existing=True)
                 kdp_ok = True
             except Exception:                                  # noqa: BLE001
