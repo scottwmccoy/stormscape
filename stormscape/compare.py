@@ -267,3 +267,138 @@ def gauge_recurrence_table(gauges: gpd.GeoDataFrame,
     if "i15" in df.columns:
         df = df.sort_values("i15", ascending=False).reset_index(drop=True)
     return df
+
+
+# --------------------------------------------------------------------------- #
+# Fairer radar-vs-gauge scoring (Pine Nut pilot, 2026-12)
+# --------------------------------------------------------------------------- #
+# Three things the plain residual / ratio table gets wrong at storm scale:
+#  1. Clock. A gauge reporting every k minutes smears its peak i15 (and can split
+#     it across two reports); the radar's 1-min series doesn't. Read the radar's
+#     running total at the gauge's own report times, spread it the way
+#     gauges.precipitation_per_minute spreads a gauge, and both sides carry the
+#     same smoothing: radar_on_gauge_clock.
+#  2. Ratios. radar/gauge blows up at small values (2 vs 1 mm/h reads as 2x).
+#     Use an offset ratio (R + c) / (G + c), absolute errors, and the threshold
+#     calls a debris-flow model actually makes: skill_scores.
+#  3. Selection. Grouping by GAUGE intensity makes an unbiased but noisy radar
+#     look low in the heaviest cores (regression to the mean). Group by RADAR
+#     intensity to ask "when the radar says X, what fell?": calibration_by_radar.
+
+def report_times_from_cumulative(cum: pd.Series, tol: float = 1e-6) -> pd.DatetimeIndex:
+    """Report times hidden in a 1-min cumulative built by linear interpolation.
+
+    Between reports the slope is constant, so every report is a change of slope.
+    Use when only the 1-min gauge series was kept.
+    """
+    d = np.diff(cum.to_numpy(dtype="float64"))
+    k = np.where(np.abs(np.diff(d)) > tol)[0] + 1
+    return pd.DatetimeIndex(cum.index[k])
+
+
+def radar_on_gauge_clock(rate_1min: pd.Series, report_times) -> Dict[str, float]:
+    """Radar peak i15 on its own 1-min clock and on the gauge's report clock.
+
+    ``rate_1min``: radar rate (mm/h) on a 1-min DatetimeIndex (NaN = no scan, read as 0).
+    ``report_times``: the gauge's report times in that window. Returns ``native_i15``,
+    ``clock_i15`` and ``total_mm``. In the pilot, clock / native was 0.97 for 5-min
+    gauges, 0.89 for 10-min, ~0.75 for 15-min and ~0.6 for 20-min.
+    """
+    from .gauges import INT_VAR, _peak_i15, precipitation_per_minute
+
+    def _i15(times, cum):
+        inc = np.diff(np.concatenate([[0.0], np.asarray(cum, dtype="float64")]))
+        _, _, pm = precipitation_per_minute(pd.DataFrame({"date_time": times, INT_VAR: inc}))
+        return _peak_i15(pm) if len(pm) else float("nan")
+
+    r = rate_1min.fillna(0.0)
+    cum = (r / 60.0).cumsum()
+    if len(cum) < 2:
+        return dict(native_i15=float("nan"), clock_i15=float("nan"), total_mm=float("nan"))
+    rt = pd.DatetimeIndex(sorted(set(pd.DatetimeIndex(report_times)) | {cum.index[0], cum.index[-1]}))
+    rt = rt[(rt >= cum.index[0]) & (rt <= cum.index[-1])]
+    cs = np.interp(rt.asi8, cum.index.asi8, cum.to_numpy())
+    return dict(native_i15=_i15(cum.index, cum.to_numpy()), clock_i15=_i15(rt, cs),
+                total_mm=float(cum.iloc[-1]))
+
+
+def roc_auc(score, truth) -> float:
+    """Area under the ROC curve (Mann-Whitney form); NaN without both classes."""
+    s, t = np.asarray(score, dtype="float64"), np.asarray(truth, dtype=bool)
+    pos, neg = s[t], s[~t]
+    if not len(pos) or not len(neg):
+        return float("nan")
+    from scipy.stats import rankdata
+    rk = rankdata(np.concatenate([pos, neg]))
+    return float((rk[:len(pos)].sum() - len(pos) * (len(pos) + 1) / 2) / (len(pos) * len(neg)))
+
+
+def skill_scores(radar, gauge, offset: float = 5.0, thresholds=(10.0, 20.0),
+                 gauge_lo=None, gauge_hi=None) -> dict:
+    """Radar-vs-gauge statistics that hold up at small values and at thresholds.
+
+    ``offset`` is ``c`` in the offset ratio (R + c) / (G + c): 5 for i15 (mm/h), 2 for
+    totals (mm). ``offset_bias`` is its median, ``offset_miss`` the typical factor off
+    (2^mean|log2|). For each threshold: hits / misses / false alarms / correct
+    negatives, POD, FAR, CSI and the ROC AUC of the radar for gauge >= threshold. With
+    gauge error bars (``gauge_lo``/``gauge_hi``, e.g. from
+    :func:`stormscape.gaugeqc.error_bounds`) also the share of radar values inside the
+    bar and, per threshold, how many wrong calls had a bar straddling the threshold.
+    The old ratio statistics are kept (``ratio_bias``, ``ratio_miss``) for comparison.
+    """
+    R = np.asarray(radar, dtype="float64")
+    G = np.asarray(gauge, dtype="float64")
+    m = np.isfinite(R) & np.isfinite(G)
+    lo = np.asarray(gauge_lo, dtype="float64")[m] if gauge_lo is not None else None
+    hi = np.asarray(gauge_hi, dtype="float64")[m] if gauge_hi is not None else None
+    R, G = R[m], G[m]
+    out = dict(n=int(m.sum()))
+    if not len(R):
+        return out
+    from scipy.stats import spearmanr
+    x = np.log2(np.maximum(R, 1) / np.maximum(G, 1))
+    o = np.log2((R + offset) / (G + offset))
+    out.update(ratio_bias=float(2 ** np.median(x)), ratio_miss=float(2 ** np.mean(np.abs(x))),
+               offset_bias=float(2 ** np.median(o)), offset_miss=float(2 ** np.mean(np.abs(o))),
+               mean_err=float(np.mean(R - G)), mae=float(np.mean(np.abs(R - G))),
+               med_abs=float(np.median(np.abs(R - G))),
+               spearman=float(spearmanr(R, G)[0]) if len(R) > 2 else float("nan"))
+    if lo is not None and hi is not None:
+        out["inside_bar"] = float(np.mean((R >= lo) & (R <= hi)))
+    for t in thresholds:
+        go, ro = G >= t, R >= t
+        h, mi, fa = int((go & ro).sum()), int((go & ~ro).sum()), int((~go & ro).sum())
+        k = f"t{t:g}"
+        out.update({f"{k}_hit": h, f"{k}_miss": mi, f"{k}_fa": fa, f"{k}_cn": int((~go & ~ro).sum()),
+                    f"{k}_POD": h / (h + mi) if h + mi else float("nan"),
+                    f"{k}_FAR": fa / (h + fa) if h + fa else float("nan"),
+                    f"{k}_CSI": h / (h + mi + fa) if h + mi + fa else float("nan"),
+                    f"{k}_AUC": roc_auc(R, go)})
+        if lo is not None and hi is not None:
+            unc = (lo < t) & (hi >= t)
+            out[f"{k}_wrong_but_uncertain"] = int(((go != ro) & unc).sum())
+    return out
+
+
+def calibration_by_radar(radar, gauge, bins=(0, 5, 10, 20, np.inf)) -> pd.DataFrame:
+    """Gauge vs radar grouped by RADAR class: "when the radar says X, what fell?".
+
+    The fair way to ask whether the radar is biased in heavy cores. Grouping by gauge
+    class instead selects the cells where the gauge happened to read high, so even an
+    unbiased radar reads low there. Columns: class, n, radar and gauge medians,
+    median gauge / radar, mean error.
+    """
+    R = np.asarray(radar, dtype="float64")
+    G = np.asarray(gauge, dtype="float64")
+    m = np.isfinite(R) & np.isfinite(G)
+    df = pd.DataFrame(dict(R=R[m], G=G[m]))
+    df["cls"] = pd.cut(df.R, list(bins), right=False)
+    rows = []
+    for c, d in df.groupby("cls", observed=False):
+        rows.append(dict(radar_class=str(c), n=len(d),
+                         radar_med=float(d.R.median()) if len(d) else float("nan"),
+                         gauge_med=float(d.G.median()) if len(d) else float("nan"),
+                         gauge_over_radar=float((d.G.median() / d.R.median()))
+                         if len(d) and d.R.median() > 0 else float("nan"),
+                         mean_err=float((d.R - d.G).mean()) if len(d) else float("nan")))
+    return pd.DataFrame(rows)
