@@ -995,6 +995,22 @@ in `README.md`.
   shifted suspicion to δ-contaminated Kdp. Tests: `tests/test_subbeam.py`
   (model limits, R&M88 calibration anchor, Magnus RH, sounding parse, raster
   geometry, zzdr truth table incl. the observed 50 dBZ / ZDR 2.3 core).
+- **Virga-risk mask (`virga.py`, CLI `virga`, 2026-08-15).** Born from the
+  Stallion Fire radar-bias investigation: MRMS mapped 34 mm/h i15 over Paiute
+  Creek while the in-perimeter radar's own lowest tilt read ~1 mm under BOTH
+  Z-R and R(Kdp) — elevated echo that evaporated before the ground. Classifies
+  a mosaic intensity field against a single-radar lowest-tilt stack:
+  0 supported / 1 virga-risk (mosaic ≥ ratio× low tilt) / 2 under-read (low
+  tilt ≥ ratio× mosaic — shallow cells the hybrid scan discounted; this class
+  matched field observations in the SR445 valley) / 255 nodata. Drizzle
+  agreement (both < min_mmph) is NODATA, not supported — agreement about
+  nothing is not evidence. Cells within exclude_km (default 2) of the radar are
+  NODATA: the gridded base tilt has too few usable gates there (measured, not
+  assumed — a 45× "discrepancy" at the radar cell turned out to be OUR sampling,
+  not MRMS). The support raster defines the output grid. Validated on the real
+  13 Aug 2026 event: Paiute → virga_risk, SR445 valley → under-read, Big Mouth
+  core → supported. Tests: `tests/test_virga.py` (truth table, drizzle rule,
+  inclusive ratio, regrid, exclusion ring, CLI smoke).
 - **Gauge QC, error bars and fairer scoring (`gaugeqc.py`, additions to
   `compare.py`, 2026-12-11, Jack Jacquet's Pine Nut pilot).** Motivation: the
   Stallion 2026 radar score was driven by two broken gauges -- Cold Springs
@@ -1032,22 +1048,6 @@ in `README.md`.
   pairs, on the gauge clock: raw vs rainshaft offset miss 1.87 / 1.50, MAE 15.6 /
   7.2 mm/h, Spearman 0.26 / 0.49, AUC(gauge >= 20) 0.73 / 0.82. Not yet wired into
   the `compare` CLI. Tests: `tests/test_gaugeqc.py`.
-- **Virga-risk mask (`virga.py`, CLI `virga`, 2026-08-15).** Born from the
-  Stallion Fire radar-bias investigation: MRMS mapped 34 mm/h i15 over Paiute
-  Creek while the in-perimeter radar's own lowest tilt read ~1 mm under BOTH
-  Z-R and R(Kdp) — elevated echo that evaporated before the ground. Classifies
-  a mosaic intensity field against a single-radar lowest-tilt stack:
-  0 supported / 1 virga-risk (mosaic ≥ ratio× low tilt) / 2 under-read (low
-  tilt ≥ ratio× mosaic — shallow cells the hybrid scan discounted; this class
-  matched field observations in the SR445 valley) / 255 nodata. Drizzle
-  agreement (both < min_mmph) is NODATA, not supported — agreement about
-  nothing is not evidence. Cells within exclude_km (default 2) of the radar are
-  NODATA: the gridded base tilt has too few usable gates there (measured, not
-  assumed — a 45× "discrepancy" at the radar cell turned out to be OUR sampling,
-  not MRMS). The support raster defines the output grid. Validated on the real
-  13 Aug 2026 event: Paiute → virga_risk, SR445 valley → under-read, Big Mouth
-  core → supported. Tests: `tests/test_virga.py` (truth table, drizzle rule,
-  inclusive ratio, regrid, exclusion ring, CLI smoke).
 - **`nexrad --pad-deg` was accepted and silently ignored (fixed 2026-08-20).**
   Every `nexrad` grid path — `intensity_stack`, `reflectivity_composite`,
   `reflectivity_field`/`lowest_tilt_grid`, `beam_blockage` — called
