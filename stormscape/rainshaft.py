@@ -44,7 +44,8 @@ Evaporation is only allowed where drops can actually lose water:
 * **not for ice beams** -- if the beam is more than ``fz_margin`` (500 m) above the 0 C
   level, the beam is sampling ice and the rainshaft is not applied (survival 1).
 
-Pilot scores with the gate: Pine Nut 1.87 typical miss (unchanged); Sep 2023 storm totals
+Off by default (``gate=False``): the pilot's headline scores are ungated and the gate is
+not yet adopted. With it: Pine Nut 1.87 typical miss (unchanged); Sep 2023 storm totals
 bias 0.71 -> 0.85, miss 1.72 -> 1.63. A plain "beam above 0 C" gate hurt Pine Nut (2.26).
 
 Profiles
@@ -209,8 +210,8 @@ def gated_profile(prof: pd.DataFrame, z_ground_m: float, z_beam_m: float,
 
 
 def survival(z_dbz: float, zdr_db: float, prof: pd.DataFrame, z_ground_m: float,
-             z_beam_m: float, gate: bool = True, **kw) -> float:
-    """Survival fraction (0..1) with the gates applied (``gate=False`` for the bare model).
+             z_beam_m: float, gate: bool = False, **kw) -> float:
+    """Survival fraction (0..1); ``gate=True`` applies the cloud-base / ice-beam gates.
 
     NaN Z or Z < 5 dBZ returns 1 (nothing to correct); NaN ZDR uses 0.5 dB.
     """
@@ -225,7 +226,7 @@ def survival(z_dbz: float, zdr_db: float, prof: pd.DataFrame, z_ground_m: float,
 
 
 def correct_rates(rate_mmph, z_dbz, zdr_db, prof: pd.DataFrame, z_ground_m: float,
-                  z_beam_m, gate: bool = True, **kw) -> np.ndarray:
+                  z_beam_m, gate: bool = False, **kw) -> np.ndarray:
     """Ground rate per scan = StormScape beam rate x rainshaft survival.
 
     ``rate_mmph``, ``z_dbz``, ``zdr_db`` are per-scan arrays at one point; ``z_beam_m`` a

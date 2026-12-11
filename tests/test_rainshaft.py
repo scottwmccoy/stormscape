@@ -73,13 +73,13 @@ def test_gate_saturates_above_cloud_base():
     gp, ok = rs.gated_profile(p, 0, 2000)
     assert ok and (gp.loc[gp.z_m >= 1000, "rh"] == 1.0).all()
     # evaporation now only below 1000 m -> more survives than the bare model
-    assert rs.survival(45, 1.0, p, 0, 2000) > rs.survival(45, 1.0, p, 0, 2000, gate=False)
+    assert rs.survival(45, 1.0, p, 0, 2000, gate=True) > rs.survival(45, 1.0, p, 0, 2000)
 
 
 def test_gate_skips_ice_beams():
     p = _prof(0.3, lapse=0.008)                              # 0 C at 2500 m
-    assert rs.survival(45, 0.3, p, 0, 3200) == 1.0           # 700 m above 0 C
-    assert rs.survival(45, 0.3, p, 0, 2900) < 1.0            # 400 m above: still applied
+    assert rs.survival(45, 0.3, p, 0, 3200, gate=True) == 1.0  # 700 m above 0 C
+    assert rs.survival(45, 0.3, p, 0, 2900, gate=True) < 1.0            # 400 m above: still applied
 
 
 def test_survival_handles_missing_inputs():

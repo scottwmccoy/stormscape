@@ -1004,7 +1004,7 @@ in `README.md`.
   Brandes fall speeds) and returns a **survival fraction** R_ground/R_beam.
   No parameter fitted to gauges. Convention: multiply StormScape's own beam
   rate by the survival; never use the DSD's own rate (inflated where ZDR is
-  ice-like). Gates (`gated_profile`): RH set to 1 above cloud base (first level
+  ice-like). Optional gates (`gate=True`, off by default, not yet adopted): RH set to 1 above cloud base (first level
   RH >= 0.90) and no correction when the beam is > 500 m above 0 C (ice beam).
   `correct_rates` applies it to a per-scan series with a cache on (Z 0.5 dB,
   ZDR 0.1 dB, beam 50 m). Profiles: radiosonde (`profile_from_sounding`) or
