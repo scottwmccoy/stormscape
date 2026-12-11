@@ -98,6 +98,7 @@ in `README.md`.
 - `stormscape/gauges.py` — Synoptic/MesoWest gauges → total + peak intensities
 - `stormscape/compare.py` — sample radar at gauges → residuals + skill stats
 - `stormscape/nexrad.py` — single-radar NEXRAD Level II tilts (nexradaws + Py-ART)
+- `stormscape/rainshaft.py` — drop-by-drop sub-beam evaporation (DSD from Z/ZDR through a T/RH/p profile) → survival factor; gates; HRRR/sounding profiles
 - `stormscape/atlas14.py` — NOAA Atlas 14 gridded climatology → intensity fields + anomaly
 - `stormscape/smoothing.py` — NaN-aware field smoothing (gaussian/uniform/median/idw) + radar-gauge skill sweep
 - `stormscape/export.py` — georeferenced exports for GIS/CalTopo: EPSG:3857 GeoTIFFs (raw float + colorized RGBA) + GeoPDF figures
@@ -994,6 +995,30 @@ in `README.md`.
   shifted suspicion to δ-contaminated Kdp. Tests: `tests/test_subbeam.py`
   (model limits, R&M88 calibration anchor, Magnus RH, sounding parse, raster
   geometry, zzdr truth table incl. the observed 50 dBZ / ZDR 2.3 core).
+- **Rainshaft: drop-by-drop sub-beam evaporation (`rainshaft.py`,
+  2026-12-11, Jack Jacquet's Pine Nut pilot).** Companion to `subbeam`:
+  instead of evaporating the bulk rate through one layer-mean RH, it builds a
+  normalised-gamma DSD at the beam (mu=3, Dm from ZDR via Brandes 2004, Nw from
+  Z), drops every size class 25 m at a time through a layered T/RH/p profile
+  (Rogers & Yau evaporation, Pruppacher & Klett ventilation, density-corrected
+  Brandes fall speeds) and returns a **survival fraction** R_ground/R_beam.
+  No parameter fitted to gauges. Convention: multiply StormScape's own beam
+  rate by the survival; never use the DSD's own rate (inflated where ZDR is
+  ice-like). Gates (`gated_profile`): RH set to 1 above cloud base (first level
+  RH >= 0.90) and no correction when the beam is > 500 m above 0 C (ice beam).
+  `correct_rates` applies it to a per-scan series with a cache on (Z 0.5 dB,
+  ZDR 0.1 dB, beam 50 m). Profiles: radiosonde (`profile_from_sounding`) or
+  HRRR F00 at a point (`hrrr_profile`, optional `herbie-data`, NOT in the env;
+  the pilot ran it in a separate conda env). Why: same Z, big drops survive and
+  small drops don't, which a bulk rate model can't see. Pine Nut (KRGX ~100 km,
+  56 storm-gauge pairs 2021-25, HRRR RH) peak-i15 typical miss raw 2.85 ->
+  subbeam 2.34 -> rainshaft 1.86; false rain (radar >= 10, gauge < 5) 23% ->
+  16% -> 9%. Out of sample about even with subbeam (Stallion totals 2.69 vs
+  2.80; Sep 2023 1.66 vs 1.72, gate -> 1.63). HRRR beat the 00Z/12Z REV sounding
+  (storms moisten their own column within the hour). Tried and rejected in the
+  pilot: drop growth below cloud base, fall-time spreading (i15 -3%, no skill
+  gain; timing lag of ~3-4 min is real but only half the still-air fall time),
+  downdraft w, raising the 53 dBZ cap. Tests: `tests/test_rainshaft.py`.
 - **Virga-risk mask (`virga.py`, CLI `virga`, 2026-08-15).** Born from the
   Stallion Fire radar-bias investigation: MRMS mapped 34 mm/h i15 over Paiute
   Creek while the in-perimeter radar's own lowest tilt read ~1 mm under BOTH
