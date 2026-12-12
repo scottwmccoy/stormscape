@@ -43,7 +43,8 @@ Checks (:func:`qc_gauge`; days run 12Z-12Z so an afternoon storm stays on one da
 * radar season      -- catch vs radar on radar-wet days (>= 2 mm), relative to the
                        network's own gauge/radar ratio (``radar_scale``; radars often read
                        high), and share of those days the gauge stayed dry. Bad = relative
-                       catch < 0.25 (MRMS temporal-QC BAD) or dry on >= 70 %
+                       catch < 0.25 (MRMS temporal-QC BAD), or dry on >= 70 % unless the
+                       relative catch is >= 0.5 (a gauge catching its share is not dead)
 * implausible days  -- > 25 mm and > 8x the wettest of >= 2 reporting neighbours, less days
                        the radar backs (>= 10 mm): CAUTION only
 * storm coverage    -- share of reports present during the rain
@@ -396,7 +397,7 @@ def qc_gauge(target: str, history: Dict[str, pd.DataFrame], neighbors: pd.DataFr
             c, m = float(rc.radar_catch.iloc[0]), float(rc.radar_miss.iloc[0])
             rel = c / radar_scale if radar_scale and np.isfinite(radar_scale) else float("nan")
             rec.update(radar_wet_days=int(rc.radar_wet.iloc[0]), radar_catch=c, radar_rel_catch=rel,
-                       radar_miss=m, radar_bad=bool(rel < RADAR_BAD_CATCH or m >= RADAR_BAD_MISS))
+                       radar_miss=m, radar_bad=bool(rel < RADAR_BAD_CATCH or (m >= RADAR_BAD_MISS and not rel >= 0.5)))
     xw = x[(x.t >= a) & (x.t <= b)]
     rec["storm_mm"] = float(xw.p.sum())
     if R is not None and radar_ok:
