@@ -97,7 +97,7 @@ in `README.md`.
 - `stormscape/mrms.py` — MRMS fetch/stack → i15/i30/i60 fields + MultiSensor total
 - `stormscape/gauges.py` — Synoptic/MesoWest gauges → total + peak intensities
 - `stormscape/compare.py` — sample radar at gauges → residuals + skill stats; radar on the gauge clock, offset-ratio / threshold / AUC scores, calibration by radar class
-- `stormscape/gaugeqc.py` — gauge QC against own history + neighbours (verdicts), storm-zero check, gauge error bars
+- `stormscape/gaugeqc.py` — gauge QC: radar decides, own history + neighbours advise (verdicts), storm-zero check, snow days, gauge error bars
 - `stormscape/nexrad.py` — single-radar NEXRAD Level II tilts (nexradaws + Py-ART)
 - `stormscape/atlas14.py` — NOAA Atlas 14 gridded climatology → intensity fields + anomaly
 - `stormscape/smoothing.py` — NaN-aware field smoothing (gaussian/uniform/median/idw) + radar-gauge skill sweep
@@ -1047,7 +1047,23 @@ in `README.md`.
   vs the neighbours' own, per-season catch ratio, implausible days, storm
   coverage, storm zero. Verdicts EXCLUDE / CAUTION / OK / UNVERIFIED (CWOP / ASOS
   / COOP history isn't served on research tokens; `storm_zero_check` still covers
-  them from the scored storm table). **Synoptic `radius=` is in MILES**;
+  them from the scored storm table). **Revised 2026-12-12: radar decides,
+  neighbours advise.** A radar audit of four KRGX summers (2015/19/21/24) and
+  documented practice (MRMS Qi 2016 / Martinaitis 2021-23, NWS RFC lightning
+  override, GHCN-D, USCRN, Oklahoma Mesonet) showed neighbour-only rules delete
+  real isolated convection: the old storm-zero rule removed gauges radar said
+  really stayed dry in 25-34% of cases, and "> 25 mm and 8x the neighbours" sat
+  below Reno's 100-yr one-hour depth. `qc_gauge(radar=, radar_scale=, radar_ok=,
+  frozen_days=)` takes hourly radar QPE at the gauge (use a product other than
+  the radar being scored, e.g. MRMS RadarOnly): bursts 150-300 mm/h kept if
+  radar >= 10 mm that hour, cap 300 mm/h, false precip / MRMS outlier-high
+  envelope, zero under >= 5 mm radar excluded only with >= 10 mm or a wet gauge
+  within 10 km, radar season check (catch relative to the network's
+  gauge/radar ratio `radar_catch` < 0.25, or dry on >= 70% of radar-wet days).
+  Neighbour evidence alone now only gives CAUTION, except a dead season.
+  Implausible days and history spikes are CAUTION only. `frozen_days` drops
+  snow days (+3 melt days) from season checks and never excludes a storm on
+  them (unheated buckets undercatch snow, then report the melt). **Synoptic `radius=` is in MILES**;
   `find_neighbors` converts and defaults to 25 km because the NV network is
   sparse. `error_bounds`: lopsided range of the true value (gauges read low):
   reporting-interval split-peak loss (empirical `CADENCE_RATIO`, 5-min gauges
