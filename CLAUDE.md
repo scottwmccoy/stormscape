@@ -1011,10 +1011,13 @@ in `README.md`.
   HRRR F00 at a point (`hrrr_profile`, optional `herbie-data`, NOT in the env;
   the pilot ran it in a separate conda env). Why: same Z, big drops survive and
   small drops don't, which a bulk rate model can't see. Pine Nut (KRGX ~100 km,
-  56 storm-gauge pairs 2021-25, HRRR RH) peak-i15 typical miss raw 2.85 ->
-  subbeam 2.34 -> rainshaft 1.86; false rain (radar >= 10, gauge < 5) 23% ->
-  16% -> 9%. Out of sample about even with subbeam (Stallion totals 2.69 vs
-  2.80; Sep 2023 1.66 vs 1.72, gate -> 1.63). HRRR beat the 00Z/12Z REV sounding
+  58 storm-gauge pairs 2021-25, HRRR RH; QC-passed gauges, radar on the gauge
+  clock, offset ratio) peak-i15 typical miss raw 1.94 -> subbeam 1.70 ->
+  rainshaft 1.46; false rain (radar >= 10, gauge < 5) 19% -> 16% -> 2%; rank
+  correlation 0.36 / 0.39 / 0.55. Out of sample about even with subbeam
+  (Stallion totals, 6 QC'd gauges, 1.18 vs 1.21, raw 1.33; Sep 2023 1.50 vs
+  1.54, raw 1.42, gate -> 1.47). An earlier score had Stallion at 2.7-3.3x for
+  every method; that was two broken gauges (see gaugeqc). HRRR beat the 00Z/12Z REV sounding
   (storms moisten their own column within the hour). Tried and rejected in the
   pilot: drop growth below cloud base, fall-time spreading (i15 -3%, no skill
   gain; timing lag of ~3-4 min is real but only half the still-air fall time),

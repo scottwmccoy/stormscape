@@ -8,10 +8,12 @@ takes the drop sizes from the radar itself (ZDR). Nothing is fitted to gauges.
 Why drop size matters: at the same reflectivity, a cell of big drops (high ZDR) keeps
 most of its rain and a cell of small drops (low ZDR) can lose most of it. A bulk rate
 model cannot see that. In the Pine Nut pilot (KRGX ~100 km, beam ~2 km above the gauges,
-dry sub-cloud layer, 56 storm-gauge pairs 2021-2025) peak-i15 typical miss went 2.85 ->
-1.86 and false rain (radar >= 10 mm/h, gauge < 5) 23% -> 9%, vs 2.34 / 16% for subbeam on
-the same HRRR humidity. On two unseen storms (Stallion 2026, Sep 2023) the two models
-were about even; neither beat raw radar in the moist, far-range Sep 2023 storm.
+dry sub-cloud layer, 58 storm-gauge pairs 2021-2025; QC-passed gauges, radar on the gauge's
+report clock, offset ratio (R+5)/(G+5)) peak-i15 typical miss was 1.94 raw, 1.70 subbeam,
+1.46 rainshaft on the same HRRR humidity; false rain (radar >= 10 mm/h, gauge < 5) 19% /
+16% / 2%. On two unseen storms the two models were about even: Stallion 2026 (6 gauges
+after dropping two broken ones) totals 1.33 raw, 1.18 subbeam, 1.21 rainshaft; in the
+moist, far-range Sep 2023 storm neither beat raw radar (totals 1.42 / 1.50 / 1.54).
 
 Model
 -----
@@ -45,8 +47,9 @@ Evaporation is only allowed where drops can actually lose water:
   level, the beam is sampling ice and the rainshaft is not applied (survival 1).
 
 Off by default (``gate=False``): the pilot's headline scores are ungated and the gate is
-not yet adopted. With it: Pine Nut 1.87 typical miss (unchanged); Sep 2023 storm totals
-bias 0.71 -> 0.85, miss 1.72 -> 1.63. A plain "beam above 0 C" gate hurt Pine Nut (2.26).
+not yet adopted. With it: Pine Nut unchanged (1.46); Sep 2023 storm totals bias
+0.76 -> 0.86, miss 1.54 -> 1.47. A plain "beam above 0 C" gate hurt Pine Nut
+(2.26 vs 1.92 on the first, ratio-based score).
 
 Profiles
 --------
