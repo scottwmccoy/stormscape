@@ -296,7 +296,8 @@ def _discover_via_precip(bbox: str, starttime: datetime, endtime: datetime,
 
 def get_rainfall(station_ids: Sequence[str], starttime: datetime,
                  endtime: datetime, token: Optional[str] = None,
-                 url: str = TS_URL) -> Dict[str, pd.DataFrame]:
+                 url: str = TS_URL,
+                 qc_remove_data: bool = True) -> Dict[str, pd.DataFrame]:
     """Per-station precip time series from Synoptic over ``[start, end]`` (UTC).
 
     Returns ``{station_id: DataFrame}`` whose columns include ``date_time``
@@ -312,7 +313,8 @@ def get_rainfall(station_ids: Sequence[str], starttime: datetime,
         "end": _utc(endtime).strftime(fmt),
         "stid": ",".join(station_ids),
         "obtimezone": "UTC", "output": "json", "precip": "1",
-        "qc": "on", "qc_flags": "on", "qc_remove_data": "on",
+        "qc": "on", "qc_flags": "on",
+        "qc_remove_data": "on" if qc_remove_data else "off",
         "units": "metric,precip|mm", "token": tok,
     }
     payload = synoptic_get("timeseries_precip", url, params,
@@ -325,8 +327,10 @@ def get_rainfall(station_ids: Sequence[str], starttime: datetime,
     msg = payload.get("SUMMARY", {}).get("RESPONSE_MESSAGE", "")
     if "Querying too many station hours" in msg:       # split and recurse
         mid = starttime + (endtime - starttime) / 2
-        first = get_rainfall(station_ids, starttime, mid, token=tok, url=url)
-        second = get_rainfall(station_ids, mid, endtime, token=tok, url=url)
+        first = get_rainfall(station_ids, starttime, mid, token=tok, url=url,
+                             qc_remove_data=qc_remove_data)
+        second = get_rainfall(station_ids, mid, endtime, token=tok, url=url,
+                              qc_remove_data=qc_remove_data)
         for sid, d in second.items():
             if sid in first and len(first[sid]):
                 first[sid] = (pd.concat([first[sid], d])

@@ -96,7 +96,8 @@ in `README.md`.
 - `stormscape/relief.py` — shaded relief on an arbitrary *display* grid from a local 3DEP tile store (`dem.hillshade` shades a DEM you already hold; this one serves map figures). Downstream of both firescape and tracescape, which is why it lives here
 - `stormscape/mrms.py` — MRMS fetch/stack → i15/i30/i60 fields + MultiSensor total
 - `stormscape/gauges.py` — Synoptic/MesoWest gauges → total + peak intensities
-- `stormscape/compare.py` — sample radar at gauges → residuals + skill stats
+- `stormscape/compare.py` — sample radar at gauges → residuals + skill stats; radar on the gauge clock, offset-ratio / threshold / AUC scores, calibration by radar class
+- `stormscape/gaugeqc.py` — gauge QC: radar decides, own history + neighbours advise (verdicts), storm-zero check, snow days, gauge error bars
 - `stormscape/nexrad.py` — single-radar NEXRAD Level II tilts (nexradaws + Py-ART)
 - `stormscape/atlas14.py` — NOAA Atlas 14 gridded climatology → intensity fields + anomaly
 - `stormscape/smoothing.py` — NaN-aware field smoothing (gaussian/uniform/median/idw) + radar-gauge skill sweep
@@ -1033,6 +1034,59 @@ in `README.md`.
   single cells. Tests: plumbing probes in `tests/test_nexrad.py` (each
   function records the `pad_deg` its `load_aoi` receives; the default pinned
   to 0.05) + CLI forwarding in `tests/test_cli.py`.
+- **Gauge QC, error bars and fairer scoring (`gaugeqc.py`, additions to
+  `compare.py`, 2026-12-11, Jack Jacquet's Pine Nut pilot).** Motivation: the
+  Stallion 2026 radar score was driven by two broken gauges -- Cold Springs
+  (DNCSP) reported zeros every 10 min through the storm and caught 0.11x its
+  neighbours over five summers; Reno Stead (KRTS) read zero under 9 mm radar
+  while a gauge 4 km away caught 7 mm. NV061 went haywire in June 2023. None of
+  it is visible from one storm. `gaugeqc.qc_gauge` checks each gauge against its
+  own Jun-Sep history (`fetch_history`, `qc_remove_data=False` -- new
+  `get_rainfall` kwarg, default unchanged) and its neighbours
+  (`find_neighbors`): cadence, coverage, tip size, isolated spikes, dry-miss rate
+  vs the neighbours' own, per-season catch ratio, implausible days, storm
+  coverage, storm zero. Verdicts EXCLUDE / CAUTION / OK / UNVERIFIED (CWOP / ASOS
+  / COOP history isn't served on research tokens; `storm_zero_check` still covers
+  them from the scored storm table). **Revised 2026-12-12: radar decides,
+  neighbours advise.** A radar audit of four KRGX summers (2015/19/21/24) and
+  documented practice (MRMS Qi 2016 / Martinaitis 2021-23, NWS RFC lightning
+  override, GHCN-D, USCRN, Oklahoma Mesonet) showed neighbour-only rules delete
+  real isolated convection: the old storm-zero rule removed gauges radar said
+  really stayed dry in 25-34% of cases, and "> 25 mm and 8x the neighbours" sat
+  below Reno's 100-yr one-hour depth. `qc_gauge(radar=, radar_scale=, radar_ok=,
+  frozen_days=)` takes hourly radar QPE at the gauge (use a product other than
+  the radar being scored, e.g. MRMS RadarOnly): bursts 150-300 mm/h kept if
+  radar >= 10 mm that hour, cap 300 mm/h, false precip / MRMS outlier-high
+  envelope, zero under >= 5 mm radar excluded only with >= 10 mm or a wet gauge
+  within 10 km, radar season check (catch relative to the network's
+  gauge/radar ratio `radar_catch` < 0.25, or dry on >= 70% of radar-wet days).
+  Neighbour evidence alone now only gives CAUTION, except a dead season.
+  Implausible days and history spikes are CAUTION only. `frozen_days` drops
+  snow days (+3 melt days) from season checks and never excludes a storm on
+  them (unheated buckets undercatch snow, then report the melt). **Synoptic `radius=` is in MILES**;
+  `find_neighbors` converts and defaults to 25 km because the NV network is
+  sparse. `error_bounds`: lopsided range of the true value (gauges read low):
+  reporting-interval split-peak loss (empirical `CADENCE_RATIO`, 5-min gauges
+  degraded at every phase: recorded/true i15 median 0.92 at 10 min, 0.96 at 15,
+  0.76 at 20, 0.32 at 60, with p10 0.83 / 0.69 / 0.55 / 0.25), bucket loss
+  0-10%/100 mm/h, wind 0-8% (no wind) or 1.5%/m/s, splash 2%, one tip. Assumed
+  magnitudes, to refine. Radar fell inside the bar for only 18-33% of pairs, so
+  gauge error is not most of the mismatch. `compare.py`: `radar_on_gauge_clock`
+  reads the radar's 1-min running total at the gauge's report times
+  (`report_times_from_cumulative` recovers them from a 1-min gauge file) and
+  reapplies the gauge reducer, so both sides carry the same smoothing (clock /
+  native i15 0.97 at 5 min, 0.89 at 10, ~0.75 at 15, ~0.6 at 20).
+  `skill_scores`: offset ratio (R+c)/(G+c) (c 5 for i15, 2 for totals) instead
+  of radar/gauge (2 vs 1 mm/h is not a 2x miss), MAE, Spearman, and per
+  threshold hits / misses / false alarms, POD / FAR / CSI and ROC AUC, plus
+  calls made inside the gauge's error bar. `calibration_by_radar`: group by
+  RADAR class, never gauge class -- grouping by gauge selects cells where the
+  gauge happened to read high, so even an unbiased radar looks low in heavy cores
+  (pilot: rainshaft radar/gauge 0.53 in the >= 20 mm/h gauge class, while a
+  simulated unbiased radar with the same scatter shows 0.42). Pilot, 73 QC-passed
+  pairs, on the gauge clock: raw vs rainshaft offset miss 1.87 / 1.50, MAE 15.6 /
+  7.2 mm/h, Spearman 0.26 / 0.49, AUC(gauge >= 20) 0.73 / 0.82. Not yet wired into
+  the `compare` CLI. Tests: `tests/test_gaugeqc.py`.
 - **Near-real-time burn severity (`burn.py`, CLI `burn`, 2026-08-14) — CIMSS
   BRISK.** Puts a scar under the rain *while the fire is still burning*, which the
   authoritative products cannot: BAER soil burn severity lands days-to-weeks after
