@@ -9,20 +9,50 @@ radar while a gauge 4 km away caught 7 mm. NV061 (Pine Nut) went haywire in June
 against **its own warm-season history and its neighbours**, gives a verdict, and puts an
 **error bar** on what it recorded.
 
+Radar decides, neighbours advise
+--------------------------------
+Professional gauge QC (MRMS: Qi et al. 2016, Martinaitis et al. 2021/2023; NWS RFCs:
+Kondragunta & Shrestha 2006; GHCN-D: Durre et al. 2010; USCRN; Oklahoma Mesonet) never
+deletes a convective high because nearby gauges were dry: convective rain is patchy, so
+radar (or lightning) is the referee, rate caps sit near 300 mm/h, and doubtful values are
+flagged rather than removed. Here too: pass ``radar`` (hourly radar QPE at the gauge, e.g.
+MRMS RadarOnly) to :func:`qc_gauge` and the radar decides the burst, false-precip, false-zero
+and season checks. Without it, neighbour evidence alone only ever gives **CAUTION**, except
+the season check (a gauge that misses most neighbour-wet days all season is dead) and the
+300 mm/h cap. A batch audit on KRGX (4 summers, 60-odd gauges) showed the neighbour-only
+storm-zero rule removed gauges that radar said really stayed dry in 25-34 % of cases, and
+the old "> 25 mm and 8x the neighbours" day rule sat below Reno's 100-yr one-hour depth.
+
 Checks (:func:`qc_gauge`; days run 12Z-12Z so an afternoon storm stays on one day)
 --------------------------------------------------------------------------------
 * cadence, coverage -- median minutes between precip reports; share of reports present
 * tip_mm            -- most common non-zero increment (bucket / reporting resolution)
-* spikes            -- reports implying > 150 mm/h over <= 10 min on a day the neighbours'
-                       median is < 5 mm
+* rate cap          -- a storm report > 300 mm/h over <= 10 min (USCRN / Synoptic level):
+                       EXCLUDE unless radar >= 25 mm that hour (then CAUTION)
+* bursts            -- 150-300 mm/h over <= 10 min: kept if radar >= 10 mm that hour or the
+                       next; EXCLUDE if radar saw < 10 mm; CAUTION with no radar
+* spikes            -- the same > 150 mm/h reports over the whole history (CAUTION), less
+                       those the radar backs
+* false precip      -- storm >= 5 mm with radar < 0.5 mm, or above the MRMS outlier envelope
+                       G > 6.4 R^0.725 + 1 (radar only)
 * dry_miss          -- share of neighbour-wet days (median of >= 2 reporting neighbours
                        >= 2 mm) on which the gauge got < 0.25 mm, compared with the same rate
                        for the neighbours themselves (convective rain is patchy)
 * catch             -- gauge total / neighbour-median total over neighbour-wet days, per
                        season (drift and partial blockage show here)
-* implausible days  -- > 25 mm and > 8x the wettest of >= 2 reporting neighbours
+* radar season      -- catch vs radar on radar-wet days (>= 2 mm), relative to the
+                       network's own gauge/radar ratio (``radar_scale``; radars often read
+                       high), and share of those days the gauge stayed dry. Bad = relative
+                       catch < 0.25 (MRMS temporal-QC BAD) or dry on >= 70 %
+* implausible days  -- > 25 mm and > 8x the wettest of >= 2 reporting neighbours, less days
+                       the radar backs (>= 10 mm): CAUTION only
 * storm coverage    -- share of reports present during the rain
-* storm zero        -- nothing recorded while neighbours got >= 3 mm
+* storm zero        -- < 0.25 mm under radar >= 5 mm: EXCLUDE if radar >= 10 mm or a gauge
+                       within 10 km got >= 3 mm, else CAUTION. Neighbours wet but no radar:
+                       CAUTION
+
+Season verdict: radar and neighbour season checks both bad (or only one could run) ->
+EXCLUDE; one bad, the other fine -> CAUTION.
 
 Verdicts: **EXCLUDE** (dead or broken in this storm's season), **CAUTION** (history issues
 worth a look), **OK**, **UNVERIFIED** (no history: Synoptic tokens without CWOP / ASOS /
@@ -70,6 +100,11 @@ CADENCE_RATIO = pd.DataFrame(
 
 DEFAULT_TIP_MM = 0.254
 WET_NBR_MM, DRY_MM = 2.0, 0.25
+#: rate cap and burst threshold (mm/h over <= 10 min), radar that backs each (mm in the hour)
+CAP_MMPH, BURST_MMPH, CAP_RADAR_MM, BURST_RADAR_MM = 300.0, 150.0, 25.0, 10.0
+#: radar-wet day (mm), minimum radar-wet days, relative catch / dry share that mark a bad season
+RADAR_WET_MM, RADAR_MIN_DAYS, RADAR_BAD_CATCH, RADAR_BAD_MISS = 2.0, 5, 0.25, 0.7
+NEAR_KM = 10.0
 
 
 def _hav_km(lat1, lon1, lat2, lon2) -> float:
@@ -222,19 +257,72 @@ def _miss_rate(series: pd.Series, others: pd.DataFrame):
     return float((s < DRY_MM).mean()), int(len(s)), (float(s.sum() / tot) if tot > 0 else float("nan"))
 
 
+def mrms_outlier_high(g: float, r: float) -> bool:
+    """MRMS hourly gauge-vs-radar envelope (Qi et al. 2016): gauge too high for the radar."""
+    return g > 6.4 * max(r, 0.0) ** 0.725 + 1.0
+
+
+def _radar_hours(radar: Optional[pd.Series]) -> Optional[pd.Series]:
+    if radar is None or not len(radar):
+        return None
+    r = pd.Series(pd.to_numeric(radar, errors="coerce").values,
+                  index=pd.DatetimeIndex(pd.to_datetime(radar.index)))
+    if r.index.tz is not None:
+        r.index = r.index.tz_convert("UTC").tz_localize(None)
+    return r.sort_index()
+
+
+def radar_daily(radar: Optional[pd.Series]) -> pd.Series:
+    """12Z-12Z daily totals of an hourly radar series indexed by hour *end*."""
+    r = _radar_hours(radar)
+    if r is None:
+        return pd.Series(dtype=float)
+    return r.groupby((r.index - pd.Timedelta(hours=13)).floor("D")).sum(min_count=1)
+
+
+def radar_catch(history: Optional[pd.DataFrame], radar: Optional[pd.Series]) -> pd.DataFrame:
+    """Per season: gauge/radar catch and share of radar-wet days (>= 2 mm) the gauge was dry.
+
+    ``history``: one gauge's Synoptic frame; ``radar``: hourly radar QPE at the gauge
+    (hour-end index, naive or tz-aware UTC). Columns ``year, radar_wet, radar_catch,
+    radar_miss``. Use the network median of ``radar_catch`` as ``radar_scale``.
+    """
+    x = prepare(history) if history is not None and "p" not in history else history
+    cols = ["year", "radar_wet", "radar_catch", "radar_miss"]
+    if x is None:
+        return pd.DataFrame(columns=cols)
+    dg = daily_totals(x)
+    rd = radar_daily(radar).reindex(dg.index)
+    out = []
+    for y in sorted(set(dg.index.year)):
+        g, r = dg[dg.index.year == y], rd[rd.index.year == y]
+        wet = r[r >= RADAR_WET_MM].index
+        gw = g.reindex(wet).dropna()
+        tot = r[gw.index].sum()
+        out.append(dict(year=y, radar_wet=len(gw),
+                        radar_catch=float(gw.sum() / tot) if tot > 0 else float("nan"),
+                        radar_miss=float((gw < DRY_MM).mean()) if len(gw) else float("nan")))
+    return pd.DataFrame(out, columns=cols)
+
+
 # --------------------------------------------------------------------------- #
 # QC
 # --------------------------------------------------------------------------- #
 def qc_gauge(target: str, history: Dict[str, pd.DataFrame], neighbors: pd.DataFrame,
              storm: Tuple, wet_window: Optional[Tuple] = None,
-             season: Tuple[int, int] = (6, 9)) -> dict:
+             season: Tuple[int, int] = (6, 9), radar: Optional[pd.Series] = None,
+             radar_scale: Optional[float] = None, radar_ok: bool = True) -> dict:
     """QC one gauge for one storm.
 
     ``history``: ``{station_id: Synoptic frame}`` (target and neighbours, e.g. from
     :func:`fetch_history`). ``neighbors``: rows with ``station_id`` and ``dist_km``.
     ``storm``: (start, end) UTC. ``wet_window``: when the rain actually fell (for the
-    coverage check; defaults to the storm). Returns a flat dict ending in ``verdict`` and
-    ``reasons``.
+    coverage check; defaults to the storm). ``radar``: hourly radar QPE at the gauge
+    (hour-end index, UTC), covering the history; best from a product other than the radar
+    being scored, to limit circularity. ``radar_scale``: the network's median gauge/radar
+    catch that season (:func:`radar_catch`); without it only the dry-day share is used for
+    the radar season check. ``radar_ok=False`` (e.g. beam in snow) skips the radar storm
+    checks. Returns a flat dict ending in ``verdict`` and ``reasons``.
     """
     g = str(target).strip()
     P = {str(k).strip(): prepare(v) for k, v in history.items()}
@@ -258,7 +346,16 @@ def qc_gauge(target: str, history: Dict[str, pd.DataFrame], neighbors: pd.DataFr
     rate = x.p / dt_min.clip(lower=1) * 60
     sp = x[(rate > 150) & (dt_min <= 10)]
     nmed = M.median(axis=1) if M.shape[1] else pd.Series(dtype=float)
-    keep = [not (np.isfinite(nmed.get(d, np.nan)) and nmed.get(d) >= 5) for d in sp.day]
+    R = _radar_hours(radar)
+
+    def r_hr(t):                                            # radar in the report's hour or the next
+        if R is None:
+            return float("nan")
+        h = pd.Timestamp(t).ceil("h")
+        return float(np.nanmax([R.get(h, np.nan), R.get(h + pd.Timedelta("1h"), np.nan)]))
+
+    keep = [not (np.isfinite(nmed.get(d, np.nan)) and nmed.get(d) >= 5) and not r_hr(t) >= BURST_RADAR_MM
+            for d, t in zip(sp.day, sp.t)]
     rec["spikes"] = int(np.sum(keep))
     dg_all = daily_totals(x)
     seasons = []
@@ -281,6 +378,9 @@ def qc_gauge(target: str, history: Dict[str, pd.DataFrame], neighbors: pd.DataFr
         ok = M.notna().sum(axis=1) >= 2
         mx = M[ok].max(axis=1).reindex(dg_all.index)
         spur = dg_all[(dg_all > 25) & mx.notna() & (dg_all > 8 * mx.clip(lower=1))]
+        if R is not None:
+            rday = radar_daily(R).reindex(spur.index)
+            spur = spur[~(rday >= BURST_RADAR_MM)]
         rec["spurious_days_season"] = int((spur.index.year == yr).sum())
         rec["spurious_days_all"] = int(len(spur))
     if M.shape[1]:
@@ -289,8 +389,28 @@ def qc_gauge(target: str, history: Dict[str, pd.DataFrame], neighbors: pd.DataFr
         base = [_miss_rate(M[c], M.drop(columns=c))[0] for c in M.columns
                 if M.shape[1] - 1 >= 2]
         rec["nbr_dry_miss_med"] = float(np.nanmedian(base)) if base else float("nan")
+    if R is not None:
+        rc = radar_catch(x, R)
+        rc = rc[rc.year == yr]
+        if len(rc) and rc.radar_wet.iloc[0] >= RADAR_MIN_DAYS:
+            c, m = float(rc.radar_catch.iloc[0]), float(rc.radar_miss.iloc[0])
+            rel = c / radar_scale if radar_scale and np.isfinite(radar_scale) else float("nan")
+            rec.update(radar_wet_days=int(rc.radar_wet.iloc[0]), radar_catch=c, radar_rel_catch=rel,
+                       radar_miss=m, radar_bad=bool(rel < RADAR_BAD_CATCH or m >= RADAR_BAD_MISS))
     xw = x[(x.t >= a) & (x.t <= b)]
     rec["storm_mm"] = float(xw.p.sum())
+    if R is not None and radar_ok:
+        rec["storm_radar_mm"] = float(R[(R.index > a) & (R.index <= b.ceil("h"))].sum())
+    dtw = xw.t.diff().dt.total_seconds() / 60
+    rw = xw.p / dtw.clip(lower=1) * 60
+    caps, bursts = [], []
+    for i in rw[(rw > BURST_MMPH) & (dtw <= 10)].index:
+        rr = r_hr(xw.t[i]) if radar_ok else float("nan")
+        if rw[i] > CAP_MMPH:
+            caps.append((float(rw[i]), rr))
+        elif not rr >= BURST_RADAR_MM:
+            bursts.append((float(rw[i]), rr))
+    rec["storm_caps"], rec["storm_bursts"] = caps, bursts
     wa, wb = wet_window if wet_window is not None else (a, b)
     wa, wb = pd.Timestamp(wa), pd.Timestamp(wb)
     xc = x[(x.t >= wa) & (x.t <= wb)]
@@ -309,44 +429,69 @@ def qc_gauge(target: str, history: Dict[str, pd.DataFrame], neighbors: pd.DataFr
         dist = nb.set_index("station_id").dist_km
         near = min(nbt, key=lambda k: dist[k])
         rec.update(nearest_nbr=near, nearest_km=float(dist[near]), nearest_mm=nbt[near])
+        rec["wet_within_10km"] = any(dist[k] <= NEAR_KM and v >= 3 for k, v in nbt.items())
     rec["verdict"], rec["reasons"] = _verdict(rec, yr)
     return rec
 
 
 def _verdict(rec: dict, yr: int) -> Tuple[str, str]:
-    why, bad = [], False
+    ex, ca = [], []
     cov = rec.get("storm_cov", np.nan)
-    if np.isfinite(cov) and cov < 0.8:
-        why.append(f"{cov:.0%} of reports present during the rain")
-        bad |= cov < 0.5
-    sc, sm = rec.get("season_catch", np.nan), rec.get("season_miss", np.nan)
-    if np.isfinite(sc) and rec.get("season_nbr_wet", 0) >= 3 and (sc < 0.3 or sm >= 0.6):
-        why.append(f"{yr} season: catch {sc:.2f}x neighbours, missed {sm:.0%} of neighbour-wet days")
-        bad = True
-    if rec.get("spurious_days_season", 0):
-        why.append(f"{rec['spurious_days_season']} implausible days in {yr}")
-        bad |= rec["spurious_days_season"] >= 3
+    if np.isfinite(cov) and cov < 0.5:
+        ex.append(f"{cov:.0%} of reports present during the rain")
+    elif np.isfinite(cov) and cov < 0.8:
+        ca.append(f"{cov:.0%} of reports present during the rain")
+    radar = "storm_radar_mm" in rec
+    for rt, rr in rec.get("storm_caps", []):
+        (ca if rr >= CAP_RADAR_MM else ex).append(
+            f"report at {rt:.0f} mm/h (> {CAP_MMPH:.0f})" + (f", radar {rr:.1f} mm that hour" if np.isfinite(rr) else ""))
+    for rt, rr in rec.get("storm_bursts", []):
+        (ex if radar else ca).append(f"burst {rt:.0f} mm/h" + (f" with radar {rr:.1f} mm that hour" if radar
+                                                                else " (no radar to check)"))
+    G, Rs = rec.get("storm_mm", np.nan), rec.get("storm_radar_mm", np.nan)
+    near = rec.get("wet_within_10km", False)
     nb_wet = np.nanmax([rec.get("storm_nbr_med_mm", 0) or 0, rec.get("nearest_mm", 0) or 0])
-    if rec.get("storm_mm", np.nan) < DRY_MM and nb_wet >= 3:
-        why.append(f"zero in storm while neighbours got {rec.get('storm_nbr_med_mm', np.nan):.1f} mm "
-                   f"(nearest {rec.get('nearest_mm', np.nan):.1f} mm at {rec.get('nearest_km', np.nan):.1f} km)")
-        bad = True
+    if radar and np.isfinite(Rs):
+        if G >= 5 and (Rs < 0.5 or mrms_outlier_high(G, Rs)):
+            ex.append(f"gauge {G:.1f} mm vs radar {Rs:.1f} mm (false precip / outlier high)")
+        if G < DRY_MM and Rs >= 5:
+            (ex if (near or Rs >= BURST_RADAR_MM) else ca).append(
+                f"zero under {Rs:.1f} mm radar" + (" with a gauge within 10 km >= 3 mm" if near else ""))
+        elif G < DRY_MM and nb_wet >= 3:
+            ca.append(f"zero while neighbours got {nb_wet:.1f} mm but radar {Rs:.1f} mm")
+    elif G < DRY_MM and nb_wet >= 3:
+        ca.append(f"zero in storm while neighbours got {rec.get('storm_nbr_med_mm', np.nan):.1f} mm "
+                  f"(nearest {rec.get('nearest_mm', np.nan):.1f} mm at {rec.get('nearest_km', np.nan):.1f} km)")
+    sc, sm = rec.get("season_catch", np.nan), rec.get("season_miss", np.nan)
+    nbad = (bool(sc < 0.3 or sm >= 0.6) if np.isfinite(sc) and rec.get("season_nbr_wet", 0) >= 3 else None)
+    rbad = rec.get("radar_bad")
+    nmsg = f"catch {sc:.2f}x neighbours, missed {sm:.0%} of neighbour-wet days"
+    rmsg = (f"catch {rec.get('radar_rel_catch', np.nan):.2f}x the network's vs radar, dry on "
+            f"{rec.get('radar_miss', np.nan):.0%} of {rec.get('radar_wet_days', 0)} radar-wet days")
+    if rbad and nbad is not False:
+        ex.append(f"{yr} season: {rmsg}" + (f"; {nmsg}" if nbad else ""))
+    elif nbad and rbad is None:
+        ex.append(f"{yr} season: {nmsg}")
+    elif rbad or nbad:
+        ca.append(f"{yr} season low vs " + (f"radar ({rmsg})" if rbad else f"neighbours ({nmsg})"))
+    if rec.get("spurious_days_season", 0):
+        ca.append(f"{rec['spurious_days_season']} implausible days in {yr}")
     dm, bm = rec.get("dry_miss", np.nan), rec.get("nbr_dry_miss_med", np.nan)
     if np.isfinite(dm) and rec.get("n_nbr_wet_days", 0) >= 5 and np.isfinite(bm) and dm >= bm + 0.15:
-        why.append(f"misses {dm:.0%} of neighbour-wet days (neighbours {bm:.0%})")
+        ca.append(f"misses {dm:.0%} of neighbour-wet days (neighbours {bm:.0%})")
     cr = rec.get("catch", np.nan)
     if np.isfinite(cr) and rec.get("n_nbr_wet_days", 0) >= 5 and (cr < 0.5 or cr > 2):
-        why.append(f"long-run catch {cr:.2f}x neighbours")
+        ca.append(f"long-run catch {cr:.2f}x neighbours")
     if rec.get("spikes"):
-        why.append(f"{rec['spikes']} isolated high-rate reports")
+        ca.append(f"{rec['spikes']} isolated high-rate reports")
     if rec.get("syn_flags"):
-        why.append(f"{rec['syn_flags']} Synoptic QC flags")
+        ca.append(f"{rec['syn_flags']} Synoptic QC flags")
     cm = rec.get("coverage_med", np.nan)
     if np.isfinite(cm) and cm < 0.7:
-        why.append(f"season coverage {cm:.0%}")
+        ca.append(f"season coverage {cm:.0%}")
     if np.isfinite(rec.get("cadence_min", np.nan)) and rec["cadence_min"] >= 60:
-        why.append(f"reports every {rec['cadence_min']:.0f} min (no usable i15)")
-    return ("EXCLUDE" if bad else ("CAUTION" if why else "OK")), "; ".join(why)
+        ca.append(f"reports every {rec['cadence_min']:.0f} min (no usable i15)")
+    return ("EXCLUDE" if ex else ("CAUTION" if ca else "OK")), "; ".join(ex + ca)
 
 
 def wet_window(history: Dict[str, pd.DataFrame], storm: Tuple, pad_min: int = 30):
@@ -363,10 +508,11 @@ def wet_window(history: Dict[str, pd.DataFrame], storm: Tuple, pad_min: int = 30
     return min(ts) - pad, max(ts) + pad
 
 
-def storm_zero_check(table: pd.DataFrame, radius_km: float = 10.0, radar_min: float = 5.0,
+def storm_zero_check(table: pd.DataFrame, radius_km: float = NEAR_KM, radar_min: float = 5.0,
                      nbr_min: float = 3.0, gauge_col: str = "gauge_total",
-                     radar_col: str = "radar_total") -> pd.DataFrame:
-    """Flag gauges that read zero under radar rain while a nearby gauge caught rain.
+                     radar_col: str = "radar_total", radar_alone: float = 10.0) -> pd.DataFrame:
+    """Flag gauges that read zero under radar rain while a nearby gauge caught rain, or under
+    ``radar_alone`` mm of radar on its own.
 
     ``table``: one row per gauge in a scored storm, with ``station_id``, ``lat``, ``lon``
     and the gauge / radar storm totals. Works for gauges with no history. Returns the
@@ -384,5 +530,8 @@ def storm_zero_check(table: pd.DataFrame, radius_km: float = 10.0, radar_min: fl
             flag[i] = True
             why[i] = (f"zero in storm under {r[radar_col]:.1f} mm radar while {t.station_id[j]} "
                       f"({d[j]:.1f} km) got {t[gauge_col][j]:.1f} mm")
+        elif r[radar_col] >= radar_alone:
+            flag[i] = True
+            why[i] = f"zero in storm under {r[radar_col]:.1f} mm radar"
     t["storm_zero"], t["storm_zero_reason"] = flag, why
     return t

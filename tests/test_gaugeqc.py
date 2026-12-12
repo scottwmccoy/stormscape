@@ -128,3 +128,74 @@ def test_calibration_by_radar_sees_no_bias_in_an_unbiased_noisy_radar():
     top_by_gauge = np.median(radar[gauge >= 20] / gauge[gauge >= 20])
     assert top_by_gauge < 0.8
     assert cal.gauge_over_radar.iloc[-1] < 1.2
+
+
+# --------------------------------------------------------------------------- radar decides
+def _radar_for(hist, sid, scale=2.0, kill=()):
+    """Hourly 'radar' at a gauge: its own hourly totals x scale (radars here read ~2x)."""
+    x = Q.prepare(hist[sid])
+    h = x.set_index("t").p.resample("1h", label="right", closed="right").sum() * scale
+    for a, b in kill:
+        h[a:b] = 0.0
+    return h
+
+
+def _burst(rec, at="2025-08-10 21:00", mm=40.0):
+    """Put one 40 mm / 10 min report (240 mm/h) into a record."""
+    d = rec.copy()
+    i = d.index[d.date_time == pd.Timestamp(at).strftime("%Y-%m-%dT%H:%M:%SZ")][0]
+    d.loc[i, INT_VAR] = mm
+    return d
+
+
+def test_isolated_burst_kept_when_radar_backs_it(network):
+    hist, nb = network
+    h = dict(hist, CELL=_burst(_record(seed=5)))
+    dry = {k: v.assign(**{INT_VAR: 0.0}) for k, v in hist.items() if k.startswith("N")}
+    h.update(dry)                                          # neighbours dry all summer
+    r = Q.qc_gauge("CELL", h, nb, STORM, radar=_radar_for(h, "CELL"), radar_scale=2.0)
+    assert r["verdict"] != "EXCLUDE", r["reasons"]
+    assert not r["storm_bursts"] and not r["storm_caps"]
+
+
+def test_burst_without_radar_echo_is_excluded(network):
+    hist, nb = network
+    h = dict(hist, CELL=_burst(_record(seed=5)))
+    rad = _radar_for(h, "CELL", kill=[("2025-08-10 20:00", "2025-08-11 00:00")])
+    r = Q.qc_gauge("CELL", h, nb, STORM, radar=rad, radar_scale=2.0)
+    assert r["verdict"] == "EXCLUDE" and "burst" in r["reasons"]
+
+
+def test_burst_with_no_radar_is_only_caution(network):
+    hist, nb = network
+    h = dict(hist, CELL=_burst(_record(seed=5)))
+    r = Q.qc_gauge("CELL", h, nb, STORM)
+    assert r["verdict"] == "CAUTION" and "no radar" in r["reasons"]
+
+
+def test_neighbour_zero_without_radar_support_is_caution(network):
+    hist, nb = network
+    rec = _record(seed=7)
+    t = pd.to_datetime(rec.date_time).dt.tz_localize(None)
+    rec.loc[(t >= "2025-08-10 18:00") & (t <= "2025-08-11 02:00"), INT_VAR] = 0.0
+    h = dict(hist, MISS=rec)                               # missed this storm, fine otherwise
+    rad = _radar_for(h, "MISS")                            # radar agrees: dry here
+    r = Q.qc_gauge("MISS", h, nb, STORM, radar=rad, radar_scale=2.0)
+    assert r["verdict"] == "CAUTION", r["reasons"]
+    r0 = Q.qc_gauge("MISS", h, nb, STORM)                  # no radar: neighbours alone can't exclude
+    assert r0["verdict"] == "CAUTION", r0["reasons"]
+
+
+def test_dead_gauge_excluded_by_radar_season(network, monkeypatch):
+    monkeypatch.setattr(Q, "RADAR_MIN_DAYS", 3)            # the fixture has 4 storms a season
+    hist, nb = network
+    rad = _radar_for(hist, "GOOD")                         # radar wet where the dead gauge sits
+    r = Q.qc_gauge("DEAD", hist, nb, STORM, radar=rad, radar_scale=2.0)
+    assert r["verdict"] == "EXCLUDE" and "radar-wet days" in r["reasons"]
+    assert r["radar_bad"]
+
+
+def test_storm_zero_check_radar_alone():
+    t = pd.DataFrame(dict(station_id=["A", "B"], lat=[39.5, 40.5], lon=[-119.8, -119.8],
+                          gauge_total=[0.0, 0.0], radar_total=[12.0, 7.0]))
+    assert Q.storm_zero_check(t).storm_zero.tolist() == [True, False]
