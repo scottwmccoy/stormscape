@@ -44,7 +44,7 @@ Checks (:func:`qc_gauge`; days run 12Z-12Z so an afternoon storm stays on one da
                        network's own gauge/radar ratio (``radar_scale``; radars often read
                        high), and share of those days the gauge stayed dry. Bad = relative
                        catch < 0.25 (MRMS temporal-QC BAD), or dry on >= 70 % unless the
-                       relative catch is >= 0.5 (a gauge catching its share is not dead)
+                       relative catch is >= 0.5 and the neighbours see no problem
 * implausible days  -- > 25 mm and > 8x the wettest of >= 2 reporting neighbours, less days
                        the radar backs (>= 10 mm): CAUTION only
 * storm coverage    -- share of reports present during the rain
@@ -466,6 +466,8 @@ def _verdict(rec: dict, yr: int) -> Tuple[str, str]:
     sc, sm = rec.get("season_catch", np.nan), rec.get("season_miss", np.nan)
     nbad = (bool(sc < 0.3 or sm >= 0.6) if np.isfinite(sc) and rec.get("season_nbr_wet", 0) >= 3 else None)
     rbad = rec.get("radar_bad")
+    if rbad is False and nbad and rec.get("radar_miss", 0) >= RADAR_BAD_MISS:
+        rbad = True                                         # dry on most radar-wet days and neighbours agree
     nmsg = f"catch {sc:.2f}x neighbours, missed {sm:.0%} of neighbour-wet days"
     rmsg = (f"catch {rec.get('radar_rel_catch', np.nan):.2f}x the network's vs radar, dry on "
             f"{rec.get('radar_miss', np.nan):.0%} of {rec.get('radar_wet_days', 0)} radar-wet days")
