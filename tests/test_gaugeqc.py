@@ -199,3 +199,19 @@ def test_storm_zero_check_radar_alone():
     t = pd.DataFrame(dict(station_id=["A", "B"], lat=[39.5, 40.5], lon=[-119.8, -119.8],
                           gauge_total=[0.0, 0.0], radar_total=[12.0, 7.0]))
     assert Q.storm_zero_check(t).storm_zero.tolist() == [True, False]
+
+
+def test_frozen_storm_never_excluded_and_frozen_days_leave_season_checks(network):
+    hist, nb = network
+    rec = _record(seed=7)
+    t = pd.to_datetime(rec.date_time).dt.tz_localize(None)
+    rec.loc[(t >= "2025-08-10 18:00") & (t <= "2025-08-11 02:00"), INT_VAR] = 0.0
+    h = dict(hist, SNOW=rec)                                # bucket full of snow this storm
+    rad = _radar_for(h, "GOOD")                            # radar saw the storm
+    r = Q.qc_gauge("SNOW", h, nb, STORM, radar=rad, radar_scale=2.0, frozen_days=["2025-08-10"])
+    assert r["storm_frozen"] and r["verdict"] == "CAUTION" and "snow" in r["reasons"], r["reasons"]
+    r0 = Q.qc_gauge("SNOW", h, nb, STORM, radar=rad, radar_scale=2.0)
+    assert r0["verdict"] == "EXCLUDE"                      # without the snow hint: zero under radar
+    dg = Q._unfrozen(Q.daily_totals(Q.prepare(h["GOOD"])), Q._frozen_set(["2025-08-10"]))
+    assert dg[pd.Timestamp("2025-08-10"):pd.Timestamp("2025-08-13")].isna().all()
+    assert dg[pd.Timestamp("2025-08-14"):pd.Timestamp("2025-08-20")].notna().all()
