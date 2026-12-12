@@ -1010,6 +1010,29 @@ in `README.md`.
   13 Aug 2026 event: Paiute → virga_risk, SR445 valley → under-read, Big Mouth
   core → supported. Tests: `tests/test_virga.py` (truth table, drizzle rule,
   inclusive ratio, regrid, exclusion ring, CLI smoke).
+- **R(Kdp) collapsed to ~0 at range: `kdp_maesaka` had no gate filter (fixed
+  2026-12-10, branch `fix/kdp-gatefilter`).** All three Kdp call sites (`_rates_kdp`,
+  `_rates_hydro`, nexrad `virtual_gauge_timeseries`) ran Py-ART's variational
+  Maesaka on the whole sweep. Clear-air/clutter gates carry random PhiDP (0–360°)
+  and dominate the variational cost, so the fit flattens Kdp to ~0 *in the rain*.
+  **Found by a consumer** (Pine Nut gauge pilot, KRGX ~100–116 km): the R(Kdp)
+  stack read ~5× below both Z-based maps everywhere. Ray through NV062 at
+  20250826_205213: Z 49.5, ZDR 1.4, ρHV 0.99, smoothed ΔΦDP across the core 13°
+  (≈ the 11° that R(Z,ZDR) implies — the signal was there), yet Kdp = 0.00 at the
+  gauge and only 3% of Z≥40 gates > 0.1 °/km; PhiDP on that ray jumped 15–314° at
+  80–96 km ahead of the storm. Fix: one helper `_maesaka_kdp()` with
+  `_kdp_gatefilter()` (exclude invalid PhiDP, ρHV<0.9, Z<10 dBZ, despeckle 10
+  gates) → Kdp 0.30 at the gauge (plain LSQ PhiDP slope 0.36), 30% of Z≥40 gates
+  usable. Storm i15 R(Kdp): NV061 2.8→12.2 (gauge 14.3), NV062 2.8→14.0 (gauge
+  21.4), vs R(Z,ZDR) 34/50. Hydro barely moved (31.3/49.9) — it routes to R(Kdp)
+  only in hail cells and its lo/hi envelope excludes Kdp outside hail, so at range
+  the envelope can sit entirely above the gauge. **Residual limit (not a bug):**
+  even filtered, Kdp is a smoothed range-derivative; at 100 km (beam ~1.8 km, core
+  3–5 km along-beam) it under-resolves small cores (0.3–0.6 vs ~1.25 °/km implied).
+  **Stallion R(Kdp) numbers predate the fix** — near-radar rays have less clear
+  air ahead of the storm so the effect was likely smaller there, but re-check.
+  Test: `tests/test_kdp_gatefilter.py` (synthetic ray: random PhiDP clear air then
+  a 1 °/km rain segment — unfiltered median 0.0, filtered ~1).
 - **`nexrad --pad-deg` was accepted and silently ignored (fixed 2026-08-20).**
   Every `nexrad` grid path — `intensity_stack`, `reflectivity_composite`,
   `reflectivity_field`/`lowest_tilt_grid`, `beam_blockage` — called
